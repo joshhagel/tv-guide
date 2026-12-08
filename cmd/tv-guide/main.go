@@ -44,6 +44,21 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	// Pull guide before accepting traffic. Jellyfin treats HTTP 503 from /xmltv.xml as a
+	// hard download failure and then skips retries for up to an hour ("Skipping the XMLTV
+	// download after a recent failure"), so an empty-cache window at startup is costly.
+	log.Printf("initial guide refresh (hdhr=%s)...", cfg.HDHRBaseURL)
+	if err := cache.Refresh(ctx); err != nil {
+		st := cache.Status()
+		if st.Bytes > 0 {
+			log.Printf("initial guide refresh failed (serving stale cache, %d bytes): %v", st.Bytes, err)
+		} else {
+			log.Printf("initial guide refresh failed (guide not ready): %v", err)
+		}
+	} else {
+		log.Printf("initial guide refresh ok (%d bytes)", cache.Status().Bytes)
+	}
 	cache.StartBackgroundRefresh(ctx)
 
 	srv := server.New(cache)

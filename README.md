@@ -2,7 +2,7 @@
 
 Spokane HDHomeRun XMLTV guide provider in Go. Discovers channels from your HDHomeRun, pulls SiliconDust XMLTV guide data, enriches with a Spokane station overlay, and serves Jellyfin-compatible XMLTV. Video still comes from Jellyfin’s HDHomeRun tuner — this service is guide-only.
 
-On startup it loads a cached guide if present, then refreshes in the background with random jitter between `REFRESH_MIN_HOURS` and `REFRESH_MAX_HOURS` (SiliconDust requires non-fixed scheduling). Each refresh reads fresh `DeviceAuth` from the tuner, downloads gzip XMLTV from SiliconDust, optionally filters to favorites, applies Spokane overlays, and writes the cache atomically. Failed refreshes keep serving stale data; `/status` reports last success and errors.
+On startup it loads a cached guide if present, runs one blocking SiliconDust refresh, then listens and continues refreshing in the background with random jitter between `REFRESH_MIN_HOURS` and `REFRESH_MAX_HOURS` (SiliconDust requires non-fixed scheduling). Each refresh reads fresh `DeviceAuth` from the tuner, downloads gzip XMLTV from SiliconDust, optionally filters to favorites, applies Spokane overlays, and writes the cache atomically. `/xmltv.xml` is served as plain XML (not `Content-Encoding: gzip`) for Jellyfin compatibility. Failed refreshes keep serving stale data and retry sooner when the cache is empty; `/status` reports last success and errors.
 
 ## HTTP endpoints
 
@@ -25,13 +25,13 @@ On startup it loads a cached guide if present, then refreshes in the background 
 | `CACHE_PATH` | `cache/xmltv.xml` (Compose uses `/data/cache/xmltv.xml`) |
 | `HDHR_ACCOUNT_EMAIL` | _(empty)_ — optional SiliconDust account email; uses Email+DeviceIDs with the tuner’s DeviceID |
 
-### SiliconDust HTTP 403
+### SiliconDust HTTP 403 / refresh failures
 
 `api.hdhomerun.com` rate-limits frequent XMLTV downloads. This service:
 
-- Refreshes only from a **background loop** (not on each Jellyfin `/xmltv.xml` poll)
+- Refreshes only from a **background loop** (not on each Jellyfin `/xmltv.xml` poll), after one blocking startup refresh
 - Coalesces concurrent refreshes (single-flight)
-- After a 403, retries in **15–30 minutes** instead of waiting a full day
+- Retries in **1–3 minutes** while the cache is empty, and **15–30 minutes** after any failed refresh that still has stale data (including HTTP 403), instead of waiting a full day
 
 If you still see 403 after deploy: wait a few minutes, ensure a single `tv-guide` replica, and confirm the HDHomeRun can reach SiliconDust (guide sync). Optional: set `HDHR_ACCOUNT_EMAIL` to your my.hdhomerun.com account email.
 
@@ -61,11 +61,14 @@ docker compose up --build
 
 1. Keep the existing **HDHomeRun** tuner (`http://10.0.30.99`).
 2. Dashboard → Live TV → Guide Data Providers → add **XMLTV**.
-3. XMLTV URL:
+3. XMLTV URL (plain XML — do not use a `.gz` suffix unless you change the path):
    - Same Compose network: `http://tv-guide:8080/xmltv.xml`
    - Host port: `http://<komodo-host>:8080/xmltv.xml`
-4. Refresh Guide Data → **Map Channels** (match by GuideNumber / display name).
-5. Do not enable Schedules Direct at the same time — Jellyfin allows only one guide provider type.
+4. Confirm `GET /status` shows non-zero `bytes` before refreshing the guide.
+5. Refresh Guide Data → **Map Channels** (match by GuideNumber / display name).
+6. Do not enable Schedules Direct at the same time — Jellyfin allows only one guide provider type.
+
+If Jellyfin logs `Skipping the XMLTV download after a recent failure`, it is in a ~1 hour backoff after a prior failed download (often HTTP 503 while the guide was empty). Wait until `/status` is healthy, then re-save the XMLTV provider (or restart Jellyfin) to clear the backoff and refresh again.
 
 ## Fixtures
 

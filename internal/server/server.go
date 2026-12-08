@@ -1,9 +1,9 @@
 package server
 
 import (
-	"compress/gzip"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/joshhagel/tv-guide/internal/guide"
@@ -79,6 +79,11 @@ func (s *Server) handleXMLTV(w http.ResponseWriter, _ *http.Request) {
 	// Never refresh SiliconDust from the request path — Jellyfin polls this URL and
 	// concurrent/empty-cache refreshes cause HTTP 403 rate limits from api.hdhomerun.com.
 	// Background refresh (with single-flight + backoff) owns upstream pulls.
+	//
+	// Serve plain (uncompressed) XML. Jellyfin's XmlTvListingsProvider only gunzips when the
+	// URL path ends in .gz/.gzip; Content-Encoding: gzip on /xmltv.xml has caused download
+	// failures that then trigger Jellyfin's 1-hour "Skipping the XMLTV download after a
+	// recent failure" backoff.
 	data, ok := s.cache.XMLTV()
 	if !ok {
 		st := s.cache.Status()
@@ -91,10 +96,9 @@ func (s *Server) handleXMLTV(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Content-Encoding", "gzip")
-	gw := gzip.NewWriter(w)
-	defer gw.Close()
-	_, _ = gw.Write(data)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
