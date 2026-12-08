@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -89,9 +88,11 @@ func (c *Cache) LoadFromDisk() error {
 	return nil
 }
 
+// StartBackgroundRefresh schedules periodic refreshes. Call Refresh once before this
+// (and before ListenAndServe) so clients like Jellyfin do not hit HTTP 503 on an empty
+// cache and enter a multi-hour download backoff.
 func (c *Cache) StartBackgroundRefresh(ctx context.Context) {
 	go func() {
-		_ = c.Refresh(ctx)
 		for {
 			wait := c.nextInterval()
 			timer := time.NewTimer(wait)
@@ -107,25 +108,34 @@ func (c *Cache) StartBackgroundRefresh(ctx context.Context) {
 }
 
 func (c *Cache) jitterInterval() time.Duration {
-	min := c.refreshMin
-	max := c.refreshMax
+	return jitterBetween(c.refreshMin, c.refreshMax)
+}
+
+// jitterBetween returns a random duration in [min, max] inclusive.
+func jitterBetween(min, max time.Duration) time.Duration {
 	if max <= min {
 		return min
 	}
-	delta := max - min
-	return min + time.Duration(rand.Int64N(int64(delta)+1))
+	return min + time.Duration(rand.Int64N(int64(max-min)+1))
 }
 
-// nextInterval chooses the delay until the next refresh. After a 403 from SiliconDust,
-// use a shorter cooldown (15–30m) so recovery is possible without waiting a full day.
+// nextInterval chooses the delay until the next refresh.
+// - Empty cache: 1–3m so cold starts recover before Jellyfin's 1h XMLTV backoff.
+// - Any refresh failure with stale data: 15–30m (covers SiliconDust 403 and transient HDHR/network errors).
+// - Healthy cache: REFRESH_MIN/MAX jitter (default 20–28h).
 func (c *Cache) nextInterval() time.Duration {
 	c.mu.RLock()
 	err := c.lastErr
+	empty := len(c.data) == 0
 	c.mu.RUnlock()
-	if err != nil && strings.Contains(err.Error(), "HTTP 403") {
-		return 15*time.Minute + time.Duration(rand.Int64N(int64(15*time.Minute)+1))
+	switch {
+	case empty:
+		return jitterBetween(time.Minute, 3*time.Minute)
+	case err != nil:
+		return jitterBetween(15*time.Minute, 30*time.Minute)
+	default:
+		return c.jitterInterval()
 	}
-	return c.jitterInterval()
 }
 
 // Refresh runs at most one SiliconDust/HDHR pull at a time. Concurrent callers wait
